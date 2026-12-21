@@ -1,10 +1,15 @@
 rules_version = '2';
 
-// Craft rules based on data in your Firestore database
-// allow write: if firestore.get(
-//    /databases/(default)/documents/users/$(request.auth.uid)).data.isAdmin;
 service firebase.storage {
-  match /b/{bucket}/o {
+  match /b/bikespot-nyc.firebasestorage.app/o {
+    match /files/bike_spots.json {
+      allow read;
+      allow write: if false;
+    }
+    match /files/bike_spots.geojson {
+      allow read;
+      allow write: if false;
+    }
     match /{allPaths=**} {
       allow read, write: if false;
     }
