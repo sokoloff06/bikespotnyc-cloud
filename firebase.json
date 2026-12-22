@@ -30,5 +30,67 @@
   },
   "storage": {
     "rules": "storage.rules"
+  },
+  "hosting": {
+    "public": "hosting/public",
+    "ignore": [
+      "firebase.json",
+      "**/node_modules/**",
+      "**/.DS_Store"
+    ],
+    "headers": [
+      {
+        "source": "/.well-known/apple-app-site-association",
+        "headers": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Cache-Control",
+            "value": "public, max-age=3600"
+          }
+        ]
+      },
+      {
+        "source": "/.well-known/assetlinks.json",
+        "headers": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Cache-Control",
+            "value": "public, max-age=3600"
+          }
+        ]
+      }
+    ],
+    "rewrites": [
+      {
+        "source": "/spot/**",
+        "destination": "/index.html"
+      },
+      {
+        "source": "/map",
+        "destination": "/index.html"
+      },
+      {
+        "source": "/map/**",
+        "destination": "/index.html"
+      },
+      {
+        "source": "/destination",
+        "destination": "/index.html"
+      },
+      {
+        "source": "/search",
+        "destination": "/index.html"
+      },
+      {
+        "source": "/saved",
+        "destination": "/index.html"
+      }
+    ]
   }
 }

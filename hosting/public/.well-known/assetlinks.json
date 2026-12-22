@@ -1,0 +1,14 @@
+[
+  {
+    "relation": [
+      "delegate_permission/common.handle_all_urls"
+    ],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "com.visokolov.bikespotnyc",
+      "sha256_cert_fingerprints": [
+        "F7:04:25:07:44:26:DE:31:C1:11:0D:CC:DF:0C:AD:CE:C3:2F:57:0D:1E:BD:0E:99:10:BB:4F:FA:48:2A:F0:44"
+      ]
+    }
+  }
+]

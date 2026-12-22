@@ -1,0 +1,19 @@
+{
+  "applinks": {
+    "details": [
+      {
+        "appIDs": [
+          "KX5V8R5D9N.com.visokolov.bikespotnyc"
+        ],
+        "components": [
+          { "/": "/spot/*" },
+          { "/": "/map" },
+          { "/": "/map/*" },
+          { "/": "/destination" },
+          { "/": "/search" },
+          { "/": "/saved" }
+        ]
+      }
+    ]
+  }
+}
