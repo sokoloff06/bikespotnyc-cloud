@@ -26,7 +26,19 @@
     "singleProjectMode": true,
     "storage": {
       "port": 9199
+    },
+    "firestore": {
+      "port": 8080
     }
+  },
+  "auth": {
+    "providers": {
+      "anonymous": true
+    }
+  },
+  "firestore": {
+    "rules": "firestore.rules",
+    "indexes": "firestore.indexes.json"
   },
   "storage": {
     "rules": "storage.rules"
