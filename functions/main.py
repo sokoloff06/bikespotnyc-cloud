@@ -10,6 +10,7 @@ from firebase_admin import initialize_app
 import requests
 import json
 import tempfile
+import secure_parking_etl
 
 # For cost control, you can set the maximum number of containers that can be
 # running at the same time. This helps mitigate the impact of unexpected
@@ -135,6 +136,66 @@ def fetch_nyc_open_data_daily(event: scheduler_fn.ScheduledEvent) -> None:
 
     print("Scheduled data fetch triggered for GeoJSON format.")
     _fetch_and_upload_data(file_format="geojson")
+
+
+def _fetch_and_upload_secure_parking_data() -> None:
+    """Fetches NYC secure & covered bike parking sources and uploads GeoJSON."""
+    cache_path = "internal/secure_parking_geocode_cache.json"
+    cache: dict = {}
+    try:
+        cache_blob = getBlob(cache_path)
+        if cache_blob.exists():
+            loaded = json.loads(cache_blob.download_as_string())
+            if isinstance(loaded, dict):
+                cache = loaded
+    except Exception as e:
+        print(f"Warning: could not load geocode cache ({e}); starting empty.")
+
+    feature_collection, cache_dirty = secure_parking_etl.build_secure_parking_geojson(
+        app_token=secure_parking_etl.DEFAULT_APP_TOKEN,
+        geocode_cache=cache,
+    )
+
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", delete=False, suffix=".geojson") as tmp:
+            json.dump(feature_collection, tmp, separators=(",", ":"))
+            tmp_path = tmp.name
+
+        blob = getBlob("files/secure_parking.geojson")
+        blob.upload_from_filename(tmp_path, content_type="application/geo+json")
+        print(
+            f"Uploaded {len(feature_collection['features'])} secure parking features to {blob.public_url}"
+        )
+    finally:
+        if tmp_path and os.path.exists(tmp_path):
+            os.remove(tmp_path)
+
+    if cache_dirty:
+        cache_tmp_path = None
+        try:
+            with tempfile.NamedTemporaryFile(mode="w", delete=False, suffix=".json") as tmp:
+                json.dump(cache, tmp)
+                cache_tmp_path = tmp.name
+            getBlob(cache_path).upload_from_filename(
+                cache_tmp_path, content_type="application/json"
+            )
+            print(f"Updated private geocode cache with {len(cache)} entries.")
+        finally:
+            if cache_tmp_path and os.path.exists(cache_tmp_path):
+                os.remove(cache_tmp_path)
+
+
+@scheduler_fn.on_schedule(
+    schedule="every day 09:30",
+    timeout_sec=540,
+    max_instances=1,
+    memory=options.MemoryOption.MB_512,
+)
+def fetch_secure_parking_daily(event: scheduler_fn.ScheduledEvent) -> None:
+    """Scheduled daily ETL uploading /files/secure_parking.geojson."""
+    print("Scheduled secure parking fetch triggered.")
+    _fetch_and_upload_secure_parking_data()
 
 
 # This is a helper function for easy debugging in the emulator.

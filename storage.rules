@@ -10,6 +10,10 @@ service firebase.storage {
       allow read;
       allow write: if false;
     }
+    match /files/secure_parking.geojson {
+      allow read;
+      allow write: if false;
+    }
     match /{allPaths=**} {
       allow read, write: if false;
     }
