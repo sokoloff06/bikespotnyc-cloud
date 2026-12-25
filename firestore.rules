@@ -1,0 +1,184 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model
+// ===============================================================
+//
+// Collection: spot_reports/{siteId}/votes/{uid}
+// Document ID: {uid} (Firebase Auth UID of the reporting user)
+// Parent ID:   {siteId} (NYC DOT bike spot ID, 1..64 chars)
+// Access:      Owner-only read/create/update/delete. No cross-user access.
+// Fields:
+//   - siteId:      string (required, immutable via path match, 1..64 chars, == siteId)
+//   - uid:         string (required, immutable via path match, == uid / request.auth.uid)
+//   - status:      string (required, enum: 'still_there' | 'missing' | 'damaged' | 'blocked')
+//   - createdAt:   timestamp (required, immutable on update, == request.time on create)
+//   - updatedAt:   timestamp (required, == request.time on create and update)
+//   - photoPath:   string (required, '' or 'spot_photos/{siteId}/{uid}.jpg')
+//   - photoHidden: bool (required, must be false on create, immutable on update)
+//   - dotReported: bool (required)
+//
+// Collection: spot_summaries/{siteId}
+// Document ID: {siteId} (NYC DOT bike spot ID)
+// Access:      Public single-document get (non-PII aggregate counts & consensus only).
+//              Collection list and all client writes are denied; Cloud Functions Admin SDK writes exclusively.
+//
+// Collection: photo_flags/{photoKey}/flags/{uid}
+// Document ID: {uid} (Firebase Auth UID of the flagging user)
+// Parent ID:   {photoKey} ('{siteId}__{photoUid}', 3..140 chars)
+// Access:      Owner-only single-document get and create-once. List, update, and delete are denied.
+// Fields:
+//   - siteId:      string (required, 1..64 chars)
+//   - photoUid:    string (required, 1..64 chars)
+//   - reporterUid: string (required, == uid / request.auth.uid)
+//   - reason:      string (required, enum: 'inappropriate' | 'not_a_bike_rack' | 'privacy_pii' | 'spam')
+//   - createdAt:   timestamp (required, == request.time)
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    // Returns true if the request is from an authenticated Firebase user.
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    // Returns true if the authenticated user's UID matches the target UID.
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    // Ensures the resulting document has exactly the specified fields (no missing or extra fields).
+    function hasExactFields(fields) {
+      return request.resource.data.keys().hasAll(fields)
+        && request.resource.data.keys().hasOnly(fields);
+    }
+
+    // Validates that a value is a string within inclusive length bounds.
+    function isValidBoundedString(value, minLen, maxLen) {
+      return value is string
+        && value.size() >= minLen
+        && value.size() <= maxLen;
+    }
+
+    // Validates allowed crowd verification vote statuses.
+    function isValidVoteStatus(status) {
+      return status is string
+        && status in ['still_there', 'missing', 'damaged', 'blocked'];
+    }
+
+    // Validates allowed photo moderation flag reasons.
+    function isValidPhotoFlagReason(reason) {
+      return reason is string
+        && reason in ['inappropriate', 'not_a_bike_rack', 'privacy_pii', 'spam'];
+    }
+
+    // Ensures photoPath is either empty or strictly scoped to this user's photo for this spot.
+    function isValidVotePhotoPath(photoPath, siteId, uid) {
+      return photoPath is string
+        && (photoPath == '' || photoPath == 'spot_photos/' + siteId + '/' + uid + '.jpg');
+    }
+
+    // ===============================================================
+    // Domain Validators
+    // ===============================================================
+
+    // Shared validator for vote documents (used in both create and update).
+    function isValidVoteData(siteId, uid) {
+      let data = request.resource.data;
+      return isValidBoundedString(siteId, 1, 64)
+        && hasExactFields([
+          'siteId',
+          'uid',
+          'status',
+          'createdAt',
+          'updatedAt',
+          'photoPath',
+          'photoHidden',
+          'dotReported',
+        ])
+        && data.siteId is string
+        && data.siteId == siteId
+        && data.uid is string
+        && data.uid == uid
+        && isValidVoteStatus(data.status)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && isValidVotePhotoPath(data.photoPath, siteId, uid)
+        && data.photoHidden is bool
+        && data.dotReported is bool;
+    }
+
+    // Validator for immutable photo moderation flag reports (used in create).
+    function isValidPhotoFlagData(photoKey, uid) {
+      let data = request.resource.data;
+      return isValidBoundedString(photoKey, 3, 140)
+        && hasExactFields([
+          'siteId',
+          'photoUid',
+          'reporterUid',
+          'reason',
+          'createdAt',
+        ])
+        && isValidBoundedString(data.siteId, 1, 64)
+        && isValidBoundedString(data.photoUid, 1, 64)
+        && photoKey == data.siteId + '__' + data.photoUid
+        && data.reporterUid is string
+        && data.reporterUid == uid
+        && isValidPhotoFlagReason(data.reason)
+        && data.createdAt is timestamp
+        && data.createdAt == request.time;
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    // Per-user crowd verification votes for a bike parking spot.
+    match /spot_reports/{siteId}/votes/{uid} {
+      allow read: if isOwner(uid);
+
+      allow create: if isOwner(uid)
+        && isValidVoteData(siteId, uid)
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.photoHidden == false;
+
+      allow update: if isOwner(uid)
+        && isValidVoteData(siteId, uid)
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.photoHidden == resource.data.photoHidden;
+
+      allow delete: if isOwner(uid);
+    }
+
+    // Public non-PII aggregated verification summaries written only by Cloud Functions Admin SDK.
+    match /spot_summaries/{siteId} {
+      allow get: if true;
+      allow list: if false;
+      allow write: if false;
+    }
+
+    // Per-user immutable photo moderation flags.
+    match /photo_flags/{photoKey}/flags/{uid} {
+      allow get: if isOwner(uid);
+      allow list: if false;
+
+      allow create: if isOwner(uid)
+        && isValidPhotoFlagData(photoKey, uid);
+
+      allow update, delete: if false;
+    }
+
+    // Explicit deny-all fallback for all unmatched paths.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

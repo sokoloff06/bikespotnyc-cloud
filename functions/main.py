@@ -3,13 +3,15 @@
 # Deploy with `firebase deploy`
 import os
 
-from firebase_functions import https_fn, scheduler_fn, options
-from firebase_admin import storage
+from firebase_functions import https_fn, scheduler_fn, firestore_fn, options
+from firebase_admin import storage, firestore
 # from firebase_functions.options import set_global_options
 from firebase_admin import initialize_app
 import requests
 import json
 import tempfile
+import crowd_aggregation
+import nyc_311_etl
 import secure_parking_etl
 
 # For cost control, you can set the maximum number of containers that can be
@@ -196,6 +198,126 @@ def fetch_secure_parking_daily(event: scheduler_fn.ScheduledEvent) -> None:
     """Scheduled daily ETL uploading /files/secure_parking.geojson."""
     print("Scheduled secure parking fetch triggered.")
     _fetch_and_upload_secure_parking_data()
+
+
+def _recompute_spot_summary(site_id: str) -> None:
+    """Recomputes and writes spot_summaries/{site_id} from all votes."""
+    db = firestore.client()
+    votes_ref = (
+        db.collection("spot_reports").document(site_id).collection("votes")
+    )
+    votes = []
+    for doc in votes_ref.stream():
+        data = doc.to_dict() or {}
+        data.setdefault("uid", doc.id)
+        votes.append(data)
+
+    summary_ref = db.collection("spot_summaries").document(site_id)
+    if not votes:
+        summary_ref.delete()
+        print(f"Deleted empty spot summary for {site_id}.")
+        return
+
+    summary = crowd_aggregation.compute_spot_summary(site_id, votes)
+    summary_ref.set(summary)
+    print(
+        f"Updated spot summary for {site_id}: consensus={summary['consensus']}, "
+        f"totalVotes={summary['totalVotes']}."
+    )
+
+
+def _fetch_and_upload_nyc_311_tickets() -> None:
+    """Fetches open NYC 311 DOT Bike Rack tickets and uploads JSON cache."""
+    payload = nyc_311_etl.fetch_open_nyc_311_bike_rack_tickets(
+        app_token=nyc_311_etl.DEFAULT_APP_TOKEN,
+    )
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", delete=False, suffix=".json"
+        ) as tmp:
+            json.dump(payload, tmp, separators=(",", ":"))
+            tmp_path = tmp.name
+
+        blob = getBlob("files/nyc_311_tickets.json")
+        blob.upload_from_filename(tmp_path, content_type="application/json")
+        print(
+            f"Uploaded {payload['count']} open NYC 311 DOT bike rack tickets to {blob.public_url}"
+        )
+    finally:
+        if tmp_path and os.path.exists(tmp_path):
+            os.remove(tmp_path)
+
+
+@scheduler_fn.on_schedule(
+    schedule="every day 09:45",
+    timeout_sec=300,
+    max_instances=1,
+    memory=options.MemoryOption.MB_256,
+)
+def fetch_nyc_311_tickets_daily(event: scheduler_fn.ScheduledEvent) -> None:
+    """Scheduled daily ETL uploading /files/nyc_311_tickets.json."""
+    print("Scheduled NYC 311 DOT bike rack ticket fetch triggered.")
+    _fetch_and_upload_nyc_311_tickets()
+
+
+@firestore_fn.on_document_written(
+    document="spot_reports/{siteId}/votes/{uid}",
+    memory=options.MemoryOption.MB_256,
+)
+def on_spot_vote_written(
+    event: firestore_fn.Event[
+        firestore_fn.Change[firestore_fn.DocumentSnapshot | None]
+    ],
+) -> None:
+    """Recomputes aggregated spot summary whenever a user vote changes."""
+    site_id = event.params.get("siteId", "").strip()
+    if not site_id:
+        print("Warning: on_spot_vote_written missing siteId param.")
+        return
+    _recompute_spot_summary(site_id)
+
+
+@firestore_fn.on_document_created(
+    document="photo_flags/{photoKey}/flags/{uid}",
+    memory=options.MemoryOption.MB_256,
+)
+def on_photo_flag_created(
+    event: firestore_fn.Event[firestore_fn.DocumentSnapshot | None],
+) -> None:
+    """Immediately hides & deletes a flagged UGC rack photo (Guideline 1.2)."""
+    snapshot = event.data
+    if snapshot is None:
+        return
+    flag_data = snapshot.to_dict() or {}
+    site_id = str(flag_data.get("siteId", "")).strip()
+    photo_uid = str(flag_data.get("photoUid", "")).strip()
+    if not site_id or not photo_uid:
+        print("Warning: on_photo_flag_created missing siteId or photoUid.")
+        return
+
+    db = firestore.client()
+    vote_ref = (
+        db.collection("spot_reports")
+        .document(site_id)
+        .collection("votes")
+        .document(photo_uid)
+    )
+    vote_doc = vote_ref.get()
+    if vote_doc.exists:
+        vote_ref.set({"photoHidden": True}, merge=True)
+        print(f"Marked photoHidden=True on spot_reports/{site_id}/votes/{photo_uid}.")
+
+    blob_path = f"spot_photos/{site_id}/{photo_uid}.jpg"
+    try:
+        blob = getBlob(blob_path)
+        if blob.exists():
+            blob.delete()
+            print(f"Deleted flagged photo blob {blob_path}.")
+    except Exception as exc:
+        print(f"Warning: failed to delete flagged photo blob {blob_path}: {exc}")
+
+    _recompute_spot_summary(site_id)
 
 
 # This is a helper function for easy debugging in the emulator.
