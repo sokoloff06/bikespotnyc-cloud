@@ -80,6 +80,10 @@
     ],
     "rewrites": [
       {
+        "source": "/privacy",
+        "destination": "/privacy.html"
+      },
+      {
         "source": "/spot/**",
         "destination": "/index.html"
       },
